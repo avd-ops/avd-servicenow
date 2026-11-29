@@ -113,5 +113,50 @@ export function createServiceNowTicketAdapter(options = {}) {
       });
       return toNormalizedTicket(data.result || { sys_id: sysId, state: nextState });
     },
+
+    async isInChangeWindow(id, { now = new Date() } = {}) {
+      const query = /^CHG/i.test(id)
+        ? `number=${encodeURIComponent(id)}`
+        : `correlation_id=${encodeURIComponent(`avd-ops:${id}`)}`;
+      const data = await snowRequest('GET', `/api/now/table/change_request?sysparm_query=${query}&sysparm_limit=1`);
+      const cr = (data.result || [])[0];
+      if (!cr) return false;
+      const approved = String(cr.approval || '').toLowerCase() === 'approved';
+      const activeState = ['scheduled', 'implement', '-2', '-1'].includes(String(cr.state || '').toLowerCase());
+      if (!approved && !activeState) return false;
+      if (cr.start_date && cr.end_date) {
+        const start = new Date(cr.start_date.replace(' ', 'T') + (cr.start_date.includes('Z') ? '' : 'Z'));
+        const end = new Date(cr.end_date.replace(' ', 'T') + (cr.end_date.includes('Z') ? '' : 'Z'));
+        if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
+          return now >= start && now <= end;
+        }
+      }
+      return true;
+    },
+
+    async recordOutcome(id, c35Payload) {
+      const summary = core.redactText([
+        `[avd-servicenow C35 PIR outcome]`,
+        `Plan: ${c35Payload.planId} (${c35Payload.sourceContract}) | Ring: ${c35Payload.ring} | Soak: ${c35Payload.soakStage || 'n/a'}`,
+        `Variable: ${c35Payload.changeVariable}`,
+        `Verdict: ${c35Payload.verdict} | Rollback Triggered: ${Boolean(c35Payload.rollbackTriggered)}`,
+      ].join('\n'));
+
+      if (/^CHG/i.test(id)) {
+        const crData = await snowRequest('GET', `/api/now/table/change_request?sysparm_query=number=${encodeURIComponent(id)}&sysparm_limit=1`);
+        const cr = (crData.result || [])[0];
+        if (!cr) throw new Error(`ServiceNow change_request not found: ${id}`);
+        const closeCode = c35Payload.verdict === 'improved'
+          ? 'successful'
+          : (c35Payload.verdict === 'regressed' ? 'unsuccessful' : 'successful_issues');
+        await snowRequest('PATCH', `/api/now/table/change_request/${encodeURIComponent(cr.sys_id)}`, {
+          work_notes: summary,
+          close_code: closeCode,
+        });
+        return { id, table: 'change_request', closeCode, internal: true };
+      }
+
+      return this.addWorkNote(id, summary, { internal: true });
+    },
   };
 }
