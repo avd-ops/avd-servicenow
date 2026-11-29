@@ -50,3 +50,53 @@ test('createServiceNowTicketAdapter implements 5-method lifecycle against /api/n
   const moved = await adapter.transitionTicket('INC0010001', 'resolved');
   assert.equal(moved.status, 'resolved');
 });
+
+test('createServiceNowTicketAdapter enforces Change-Gate isInChangeWindow and records C35 PIR outcome', async () => {
+  const patches = [];
+  const fakeFetch = async (url, init) => {
+    const json = (obj, status = 200) =>
+      new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
+
+    if (url.includes('/api/now/table/change_request?sysparm_query=number=CHG0030001')) {
+      return json({
+        result: [{
+          sys_id: '00000000000000000000000000000002',
+          number: 'CHG0030001',
+          approval: 'approved',
+          state: 'scheduled',
+          start_date: '2026-11-28 18:00:00',
+          end_date: '2026-11-28 22:00:00',
+        }],
+      });
+    }
+    if (url.endsWith('/api/now/table/change_request/00000000000000000000000000000002') && init.method === 'PATCH') {
+      const body = JSON.parse(init.body);
+      patches.push(body);
+      return json({ result: { sys_id: '00000000000000000000000000000002', number: 'CHG0030001', ...body } });
+    }
+    throw new Error(`Unexpected URL: ${init.method} ${url}`);
+  };
+
+  const adapter = createServiceNowTicketAdapter({
+    baseUrl: 'https://contoso.service-now.com',
+    env: { SNOW_OAUTH_TOKEN: 'test-token' },
+    fetch: fakeFetch,
+  });
+
+  // Inside maintenance window -> true; outside window -> false
+  assert.equal(await adapter.isInChangeWindow('CHG0030001', { now: new Date('2026-11-28T20:00:00Z') }), true);
+  assert.equal(await adapter.isInChangeWindow('CHG0030001', { now: new Date('2026-11-28T23:00:00Z') }), false);
+
+  const pir = await adapter.recordOutcome('CHG0030001', {
+    schema: 'avd-fitness-outcome/v1',
+    planId: 'ring0-fslogix-20261128-01',
+    sourceContract: 'C9',
+    ring: 'ring-0',
+    changeVariable: 'fslogix.vhdCompactPolicy',
+    soakStage: 't-plus-24h',
+    verdict: 'improved',
+    rollbackTriggered: false,
+  });
+  assert.equal(pir.closeCode, 'successful');
+  assert.match(patches[0].work_notes, /\[avd-servicenow C35 PIR outcome\]/);
+});
