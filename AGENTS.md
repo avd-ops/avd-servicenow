@@ -75,7 +75,7 @@ This repo's checks and rules are in [CLAUDE.md](CLAUDE.md) and [docs/guardrails.
 - This repo has no knowledge base of its own; what it learns goes to
   [avd-second-brain's KB](https://github.com/avd-ops/avd-second-brain/tree/main/docs/knowledge).
   A PR that changes code links the lesson there with a `KB: <link>` line in its body, or carries
-  the `no-kb` label and a `No KB entry: <reason>` line. The Stop hook and the `kb-capture` check
+  a `No KB entry: <reason>` line (`no-kb` label optional). The Stop hook and the `kb-capture` check
   ask for it (avd-second-brain decision 0013, settings in `.claude/kb-capture.toml`).
 
 ## Checks to run
